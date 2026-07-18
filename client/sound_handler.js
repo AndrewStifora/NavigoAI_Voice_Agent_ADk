@@ -3,11 +3,12 @@
  */
 
 class SoundHandler {
-    constructor(serverUrl = 'ws://localhost:8765') {
+    constructor(serverUrl = 'ws://localhost:8080') {
         this.serverUrl = serverUrl;
         this.ws = null;
         this.recorder = null;
-        this.audioContext = null;
+        this.audioContext = null;      // 16 kHz context for microphone capture
+        this.playbackContext = null;   // 24 kHz context for assistant audio
         this.isConnected = false;
         this.isRecording = false;
         this.isModelSpeaking = false;
@@ -24,32 +25,23 @@ class SoundHandler {
         this.onError = () => { };
         this.onInterrupted = () => { };
         this.onSessionIdReceived = (sessionId) => { };
+        this.onConnectionClosed = () => { };
 
-        // Audio playback
-        this.audioQueue = [];
-        this.isPlaying = false;
-        this.currentSource = null;
-
-        // Clean up any existing audioContexts
-        if (window.existingAudioContexts) {
-            window.existingAudioContexts.forEach(ctx => {
-                try {
-                    ctx.close();
-                } catch (e) {
-                    console.error("Error closing existing audio context:", e);
-                }
-            });
-        }
-
-        // Keep track of audio contexts created
-        window.existingAudioContexts = window.existingAudioContexts || [];
+        // Audio playback scheduling
+        this.scheduledSources = [];
+        this.nextPlayTime = 0;
     }
 
     // Connect to the WebSocket server
     async openConnection() {
-        // Close existing connection if any
+        // Close existing connection if any, detaching its handlers first so a
+        // late close event from the old socket can't clobber the new one.
         if (this.ws) {
             try {
+                this.ws.onopen = null;
+                this.ws.onclose = null;
+                this.ws.onerror = null;
+                this.ws.onmessage = null;
                 this.ws.close();
             } catch (e) {
                 console.error("Error closing WebSocket:", e);
@@ -57,7 +49,7 @@ class SoundHandler {
         }
 
         // Reset reconnect attempts if this is a new connection
-        if (this.reconnectAttempts > this.maxReconnectAttempts) {
+        if (this.reconnectAttempts >= this.maxReconnectAttempts) {
             this.reconnectAttempts = 0;
         }
 
@@ -68,6 +60,9 @@ class SoundHandler {
                 const connectionTimeout = setTimeout(() => {
                     if (!this.isConnected) {
                         console.error('Connection timed out');
+                        try {
+                            this.ws.close();
+                        } catch (e) { /* ignore */ }
                         this.attemptReconnect();
                         reject(new Error('Connection timeout'));
                     }
@@ -81,7 +76,11 @@ class SoundHandler {
 
                 this.ws.onclose = (event) => {
                     console.log('Connection closed:', event.code, event.reason);
+                    const wasConnected = this.isConnected;
                     this.isConnected = false;
+                    if (wasConnected) {
+                        this.onConnectionClosed();
+                    }
 
                     // Try to reconnect if it wasn't a normal closure
                     if (event.code !== 1000 && event.code !== 1001) {
@@ -98,9 +97,6 @@ class SoundHandler {
 
                 this.ws.onmessage = async (event) => {
                     try {
-                        // Log raw message data to help debug
-                        console.log('Raw message received:', event.data);
-
                         const message = JSON.parse(event.data);
 
                         if (message.type === 'ready') {
@@ -115,12 +111,13 @@ class SoundHandler {
                             await this.playSound(audioData);
                         }
                         else if (message.type === 'text') {
-                            // Handle receiving text from server
-                            this.onTextReceived(message.data);
+                            // Assistant transcript: fragments stream in with
+                            // finished=false; a final message repeats the full
+                            // turn text with finished=true.
+                            this.onTextReceived(message.data, message.finished === true);
                         }
                         else if (message.type === 'user_transcript') {
-                            // Handle receiving user transcript from server
-                            this.onUserTranscript(message.data);
+                            this.onUserTranscript(message.data, message.finished === true);
                         }
                         else if (message.type === 'turn_complete') {
                             // Model is done speaking
@@ -138,7 +135,7 @@ class SoundHandler {
                         }
                         else if (message.type === 'session_id') {
                             // Handle session ID
-                            console.log('Session ID received:', message);
+                            console.log('Session ID received:', message.data);
                             this.sessionId = message.data;
                             this.onSessionIdReceived(message.data);
                         }
@@ -187,10 +184,6 @@ class SoundHandler {
                 this.audioContext = new (window.AudioContext || window.webkitAudioContext)({
                     sampleRate: 16000 // Match the sample rate expected by server
                 });
-
-                // Track this context for cleanup
-                window.existingAudioContexts = window.existingAudioContexts || [];
-                window.existingAudioContexts.push(this.audioContext);
             }
 
             // Create MediaStreamSource
@@ -257,6 +250,11 @@ class SoundHandler {
             }
         }
 
+        // Audio contexts start suspended until a user gesture
+        if (this.audioContext && this.audioContext.state === 'suspended') {
+            await this.audioContext.resume();
+        }
+
         this.isRecording = true;
         return true;
     }
@@ -273,46 +271,51 @@ class SoundHandler {
         }
     }
 
-    // Decode and play received audio
+    // Decode and schedule received audio for gapless playback
     async playSound(base64Audio) {
         try {
-            // Decode the base64 audio data
-            const audioData = this._base64ToArrayBuffer(base64Audio);
-
-            // Create an audio context if needed
-            if (!this.audioContext || this.audioContext.state === 'closed') {
-                this.audioContext = new (window.AudioContext || window.webkitAudioContext)({
+            // Dedicated 24 kHz context so assistant audio isn't resampled
+            // through the 16 kHz capture context
+            if (!this.playbackContext || this.playbackContext.state === 'closed') {
+                this.playbackContext = new (window.AudioContext || window.webkitAudioContext)({
                     sampleRate: 24000 // Match the sample rate received from server
                 });
-
-                // Track this context for cleanup
-                window.existingAudioContexts.push(this.audioContext);
-
-                // Limit the number of contexts we track to avoid memory issues
-                if (window.existingAudioContexts.length > 5) {
-                    const oldContext = window.existingAudioContexts.shift();
-                    try {
-                        if (oldContext && oldContext !== this.audioContext && oldContext.state !== 'closed') {
-                            oldContext.close();
-                        }
-                    } catch (e) {
-                        console.error("Error closing old audio context:", e);
-                    }
-                }
+                this.nextPlayTime = 0;
             }
 
             // Resume audio context if suspended
-            if (this.audioContext.state === 'suspended') {
-                await this.audioContext.resume();
+            if (this.playbackContext.state === 'suspended') {
+                await this.playbackContext.resume();
             }
 
-            // Add to audio queue
-            this.audioQueue.push(audioData);
-
-            // If not currently playing, start playback
-            if (!this.isPlaying) {
-                this.playNext();
+            // Decode the base64 audio data (16-bit PCM, mono, 24 kHz)
+            const audioData = this._base64ToArrayBuffer(base64Audio);
+            const int16Array = new Int16Array(audioData);
+            const float32Array = new Float32Array(int16Array.length);
+            for (let i = 0; i < int16Array.length; i++) {
+                float32Array[i] = int16Array[i] / 32768.0;
             }
+
+            const audioBuffer = this.playbackContext.createBuffer(1, float32Array.length, 24000);
+            audioBuffer.getChannelData(0).set(float32Array);
+
+            const source = this.playbackContext.createBufferSource();
+            source.buffer = audioBuffer;
+            source.connect(this.playbackContext.destination);
+
+            // Schedule each chunk right after the previous one so chunks play
+            // back-to-back without audible gaps
+            const startTime = Math.max(this.playbackContext.currentTime, this.nextPlayTime);
+            source.start(startTime);
+            this.nextPlayTime = startTime + audioBuffer.duration;
+
+            this.scheduledSources.push(source);
+            source.onended = () => {
+                const index = this.scheduledSources.indexOf(source);
+                if (index !== -1) {
+                    this.scheduledSources.splice(index, 1);
+                }
+            };
 
             // Set flag to indicate model is speaking
             this.isModelSpeaking = true;
@@ -321,87 +324,22 @@ class SoundHandler {
         }
     }
 
-    // Play next audio chunk from queue
-    playNext() {
-        if (this.audioQueue.length === 0) {
-            this.isPlaying = false;
-            return;
-        }
-
-        this.isPlaying = true;
-
-        try {
-            // Stop any previous source if still active
-            if (this.currentSource) {
-                try {
-                    this.currentSource.onended = null; // Remove event listener
-                    this.currentSource.stop();
-                    this.currentSource.disconnect();
-                } catch (e) {
-                    // Ignore errors if already stopped
-                }
-                this.currentSource = null;
-            }
-
-            // Get next audio data from queue
-            const audioData = this.audioQueue.shift();
-
-            // Convert Int16Array to Float32Array for AudioBuffer
-            const int16Array = new Int16Array(audioData);
-            const float32Array = new Float32Array(int16Array.length);
-            for (let i = 0; i < int16Array.length; i++) {
-                float32Array[i] = int16Array[i] / 32768.0;
-            }
-
-            // Create an AudioBuffer
-            const audioBuffer = this.audioContext.createBuffer(1, float32Array.length, 24000);
-            audioBuffer.getChannelData(0).set(float32Array);
-
-            // Create a source node
-            const source = this.audioContext.createBufferSource();
-            source.buffer = audioBuffer;
-
-            // Store reference to current source
-            this.currentSource = source;
-
-            // Connect to destination
-            source.connect(this.audioContext.destination);
-
-            // When this buffer ends, play the next one
-            source.onended = () => {
-                this.currentSource = null;
-                this.playNext();
-            };
-
-            // Start playing
-            source.start(0);
-        } catch (error) {
-            console.error('Error during sound playback:', error);
-            this.currentSource = null;
-            // Try next buffer on error
-            setTimeout(() => this.playNext(), 100);
-        }
-    }
-
     // Interrupt current playback
     interrupt() {
         this.isModelSpeaking = false;
 
-        // Stop current audio source if active
-        if (this.currentSource) {
+        // Stop everything that is playing or scheduled
+        for (const source of this.scheduledSources) {
             try {
-                this.currentSource.onended = null; // Remove event listener
-                this.currentSource.stop();
-                this.currentSource.disconnect();
+                source.onended = null;
+                source.stop();
+                source.disconnect();
             } catch (e) {
                 // Ignore errors if already stopped
             }
-            this.currentSource = null;
         }
-
-        // Clear queue and reset playing state
-        this.audioQueue = [];
-        this.isPlaying = false;
+        this.scheduledSources = [];
+        this.nextPlayTime = 0;
     }
 
     // Cleanup resources
@@ -427,14 +365,18 @@ class SoundHandler {
             }
         }
 
-        // Close audio context
-        if (this.audioContext && this.audioContext.state !== 'closed') {
-            try {
-                this.audioContext.close().catch(e => console.error("Error closing audio context:", e));
-            } catch (e) {
-                console.error("Error closing audio context:", e);
+        // Close audio contexts
+        for (const ctx of [this.audioContext, this.playbackContext]) {
+            if (ctx && ctx.state !== 'closed') {
+                try {
+                    ctx.close().catch(e => console.error("Error closing audio context:", e));
+                } catch (e) {
+                    console.error("Error closing audio context:", e);
+                }
             }
         }
+        this.audioContext = null;
+        this.playbackContext = null;
 
         // Close WebSocket
         if (this.ws) {

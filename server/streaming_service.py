@@ -1,3 +1,8 @@
+import asyncio
+import base64
+import json
+import os
+
 from core_utils import (
     BaseStreamServer,
     stream_logger,
@@ -6,28 +11,16 @@ from core_utils import (
     SEND_SAMPLE_RATE,
     SYSTEM_INSTRUCTION
 )
-import asyncio
-import json
-import base64
-import logging
-import os
-import traceback
 
 # Import Google ADK components
 from google.adk.agents import Agent, LiveRequestQueue
 from google.adk.runners import Runner
 from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.sessions.in_memory_session_service import InMemorySessionService
-from google.genai import types
-from dotenv import load_dotenv
 from google.adk.tools import google_search
-from google.adk.tools.mcp_tool.mcp_toolset import MCPToolset, StdioServerParameters
-
-load_dotenv()
-
-# Import common components
-
-# Function tool for order status
+from google.adk.tools.mcp_tool import McpToolset, StdioConnectionParams
+from google.genai import types
+from mcp import StdioServerParameters
 
 
 class StreamingService(BaseStreamServer):
@@ -36,37 +29,38 @@ class StreamingService(BaseStreamServer):
     def __init__(self, host="0.0.0.0", port=8080):
         super().__init__(host, port)
 
-        # Retrieve the API key from an environment variable or directly insert it.
-        google_maps_api_key = os.environ.get("GOOGLE_MAPS_API_KEY")
+        tools = [google_search]
 
-        if not google_maps_api_key:
-            # Fallback or direct assignment for testing - NOT RECOMMENDED FOR PRODUCTION
-            # Replace if not using env var
-            google_maps_api_key = "YOUR_GOOGLE_MAPS_API_KEY_HERE"
-            if google_maps_api_key == "YOUR_GOOGLE_MAPS_API_KEY_HERE":
-                print(
-                    "WARNING: GOOGLE_MAPS_API_KEY is not set. Please set it as an environment variable or in the script.")
+        google_maps_api_key = os.environ.get("GOOGLE_MAPS_API_KEY")
+        if google_maps_api_key:
+            tools.append(
+                McpToolset(
+                    connection_params=StdioConnectionParams(
+                        server_params=StdioServerParameters(
+                            command='npx',
+                            args=[
+                                "-y",
+                                "@modelcontextprotocol/server-google-maps",
+                            ],
+                            env={
+                                "GOOGLE_MAPS_API_KEY": google_maps_api_key
+                            },
+                        ),
+                        # npx may need to download the server on first run
+                        timeout=30,
+                    ),
+                )
+            )
+        else:
+            stream_logger.warning(
+                "GOOGLE_MAPS_API_KEY is not set; starting without the Google Maps tools.")
 
         # Initialize ADK components
         self.agent = Agent(
             name="voice_assistant_agent",
             model=MODEL,
             instruction=SYSTEM_INSTRUCTION,
-            tools=[
-                google_search,
-                MCPToolset(
-                    connection_params=StdioServerParameters(
-                        command='npx',
-                        args=[
-                            "-y",
-                            "@modelcontextprotocol/server-google-maps",
-                        ],
-                        env={
-                            "GOOGLE_MAPS_API_KEY": google_maps_api_key
-                        }
-                    ),
-                )
-            ],
+            tools=tools,
         )
 
         # Create session service
@@ -109,170 +103,167 @@ class StreamingService(BaseStreamServer):
             response_modalities=["AUDIO"],
             output_audio_transcription=types.AudioTranscriptionConfig(),
             input_audio_transcription=types.AudioTranscriptionConfig(),
+            session_resumption=types.SessionResumptionConfig(),
         )
 
-        # Queues for audio and video data from the client
-        audio_queue = asyncio.Queue()
-        video_queue = asyncio.Queue()
+        # Task to process incoming WebSocket messages
+        async def receive_client_messages():
+            async for message in websocket:
+                try:
+                    data = json.loads(message)
+                    msg_type = data.get("type")
+                    if msg_type == "audio":
+                        audio_bytes = base64.b64decode(data.get("data", ""))
+                        live_request_queue.send_realtime(
+                            types.Blob(
+                                data=audio_bytes,
+                                mime_type=f"audio/pcm;rate={SEND_SAMPLE_RATE}")
+                        )
+                    elif msg_type == "video":
+                        video_bytes = base64.b64decode(data.get("data", ""))
+                        video_mode = data.get("mode", "webcam")
+                        stream_logger.info(
+                            f"Transmitting video frame from source: {video_mode}")
+                        live_request_queue.send_realtime(
+                            types.Blob(data=video_bytes, mime_type="image/jpeg")
+                        )
+                    elif msg_type == "end":
+                        stream_logger.info(
+                            "Client has concluded data transmission for this turn.")
+                    elif msg_type == "text":
+                        stream_logger.info(
+                            f"Received text from client: {data.get('data')}")
+                except json.JSONDecodeError:
+                    stream_logger.error(
+                        "Could not decode incoming JSON message.")
 
-        async with asyncio.TaskGroup() as tg:
-            # Task to process incoming WebSocket messages
-            async def receive_client_messages():
-                async for message in websocket:
-                    try:
-                        data = json.loads(message)
-                        if data.get("type") == "audio":
-                            audio_bytes = base64.b64decode(
-                                data.get("data", ""))
-                            await audio_queue.put(audio_bytes)
-                        elif data.get("type") == "video":
-                            video_bytes = base64.b64decode(
-                                data.get("data", ""))
-                            video_mode = data.get("mode", "webcam")
-                            await video_queue.put({"data": video_bytes, "mode": video_mode})
-                        elif data.get("type") == "end":
-                            stream_logger.info(
-                                "Client has concluded data transmission for this turn.")
-                        elif data.get("type") == "text":
-                            stream_logger.info(
-                                f"Received text from client: {data.get('data')}")
-                    except json.JSONDecodeError:
-                        stream_logger.error(
-                            "Could not decode incoming JSON message.")
-                    except Exception as e:
-                        stream_logger.error(
-                            f"Exception while processing client message: {e}")
+        async def receive_service_responses():
+            # Track user and model outputs between turn completion events
+            input_texts = []
+            output_texts = []
+            current_session_id = None
 
-            async def send_audio_to_service():
-                while True:
-                    data = await audio_queue.get()
-                    live_request_queue.send_realtime(
-                        types.Blob(
-                            data=data, mime_type=f"audio/pcm;rate={SEND_SAMPLE_RATE}")
-                    )
-                    audio_queue.task_done()
+            # Flag to track if we've seen an interruption in the current turn
+            interrupted = False
 
-            async def send_video_to_service():
-                while True:
-                    video_data = await video_queue.get()
-                    video_bytes = video_data.get("data")
-                    video_mode = video_data.get("mode", "webcam")
+            # Process responses from the agent
+            async for event in runner.run_live(
+                user_id=user_id,
+                session_id=session_id,
+                live_request_queue=live_request_queue,
+                run_config=run_config,
+            ):
+                # Surface model/service errors to the client instead of
+                # dropping them silently.
+                if event.error_code or event.error_message:
+                    stream_logger.error(
+                        f"Agent error {event.error_code}: {event.error_message}")
+                    await websocket.send(json.dumps({
+                        "type": "error",
+                        "data": event.error_message or str(event.error_code),
+                    }))
+                    continue
+
+                # If there's a session resumption update, store the session ID
+                update = event.live_session_resumption_update
+                if update and update.resumable and update.new_handle:
+                    current_session_id = update.new_handle
                     stream_logger.info(
-                        f"Transmitting video frame from source: {video_mode}")
-                    live_request_queue.send_realtime(
-                        types.Blob(data=video_bytes, mime_type="image/jpeg")
-                    )
-                    video_queue.task_done()
+                        f"Established new session with handle: {current_session_id}")
+                    await websocket.send(json.dumps({
+                        "type": "session_id",
+                        "data": current_session_id
+                    }))
 
-            async def receive_service_responses():
-                # Track user and model outputs between turn completion events
-                input_texts = []
-                output_texts = []
-                current_session_id = None
+                # User speech transcription. Incremental fragments arrive with
+                # finished=False; a final event repeats the full turn text with
+                # finished=True, so the client appends fragments and replaces
+                # on the final one.
+                if event.input_transcription and event.input_transcription.text:
+                    finished = bool(event.input_transcription.finished)
+                    if finished:
+                        input_texts = [event.input_transcription.text]
+                    else:
+                        input_texts.append(event.input_transcription.text)
+                    await websocket.send(json.dumps({
+                        "type": "user_transcript",
+                        "data": event.input_transcription.text,
+                        "finished": finished,
+                    }))
 
-                # Flag to track if we've seen an interruption in the current turn
-                interrupted = False
+                # Model speech transcription, same fragment/final scheme.
+                if event.output_transcription and event.output_transcription.text:
+                    finished = bool(event.output_transcription.finished)
+                    if finished:
+                        output_texts = [event.output_transcription.text]
+                    else:
+                        output_texts.append(event.output_transcription.text)
+                    await websocket.send(json.dumps({
+                        "type": "text",
+                        "data": event.output_transcription.text,
+                        "finished": finished,
+                    }))
 
-                # Process responses from the agent
-                async for event in runner.run_live(
-                    user_id=user_id,
-                    session_id=session_id,
-                    live_request_queue=live_request_queue,
-                    run_config=run_config,
-                ):
-                    # Check for turn completion or interruption using string matching
-                    # This is a fallback approach until a proper API exists
-                    event_str = str(event)
+                # Model audio output
+                if event.content and event.content.parts:
+                    for part in event.content.parts:
+                        if part.inline_data and part.inline_data.data:
+                            b64_audio = base64.b64encode(
+                                part.inline_data.data).decode("utf-8")
+                            await websocket.send(json.dumps({"type": "audio", "data": b64_audio}))
 
-                    # If there's a session resumption update, store the session ID
-                    if hasattr(event, 'session_resumption_update') and event.session_resumption_update:
-                        update = event.session_resumption_update
-                        if update.resumable and update.new_handle:
-                            current_session_id = update.new_handle
-                            stream_logger.info(
-                                f"Established new session with handle: {current_session_id}")
-                            # Send session ID to client
-                            session_id_msg = json.dumps({
-                                "type": "session_id",
-                                "data": current_session_id
-                            })
-                            await websocket.send(session_id_msg)
+                # Check for interruption
+                if event.interrupted and not interrupted:
+                    stream_logger.warning(
+                        "User has interrupted the stream.")
+                    await websocket.send(json.dumps({
+                        "type": "interrupted",
+                        "data": "Response interrupted by user input"
+                    }))
+                    interrupted = True
 
-                    # Handle content
-                    if event.content and event.content.parts:
-                        for part in event.content.parts:
-                            # Process audio content
-                            if hasattr(part, "inline_data") and part.inline_data:
-                                b64_audio = base64.b64encode(
-                                    part.inline_data.data).decode("utf-8")
-                                await websocket.send(json.dumps({"type": "audio", "data": b64_audio}))
-
-                            # Process text content
-                            if hasattr(part, "text") and part.text:
-                                # Check if this is user or model text based on content role
-                                if hasattr(event.content, "role") and event.content.role == "user":
-                                    # User text should be sent to the client
-                                    if "partial=True" in event_str:
-                                        await websocket.send(json.dumps({"type": "user_transcript", "data": part.text}))
-                                    input_texts.append(part.text)
-                                else:
-                                    # From the logs, we can see the duplicated text issue happens because
-                                    # we get streaming chunks with "partial=True" followed by a final consolidated
-                                    # response with "partial=None" containing the complete text
-
-                                    # Check in the event string for the partial flag
-                                    # Only process messages with "partial=True"
-                                    if "partial=True" in event_str:
-                                        await websocket.send(json.dumps({"type": "text", "data": part.text}))
-                                        output_texts.append(part.text)
-                                    # Skip messages with "partial=None" to avoid duplication
-
-                    # Check for interruption
-                    if event.interrupted and not interrupted:
-                        stream_logger.warning(
-                            "User has interrupted the stream.")
+                # Check for turn completion
+                if event.turn_complete:
+                    # Only send turn_complete if there was no interruption
+                    if not interrupted:
+                        stream_logger.info(
+                            "The model has completed its turn.")
                         await websocket.send(json.dumps({
-                            "type": "interrupted",
-                            "data": "Response interrupted by user input"
+                            "type": "turn_complete",
+                            "session_id": current_session_id
                         }))
-                        interrupted = True
 
-                    # Check for turn completion
-                    if event.turn_complete:
-                        # Only send turn_complete if there was no interruption
-                        if not interrupted:
-                            stream_logger.info(
-                                "The model has completed its turn.")
-                            await websocket.send(json.dumps({
-                                "type": "turn_complete",
-                                "session_id": current_session_id
-                            }))
+                    # Log collected transcriptions for debugging
+                    if input_texts:
+                        stream_logger.info(
+                            f"Transcribed user speech: {''.join(input_texts)}")
+                    if output_texts:
+                        stream_logger.info(
+                            f"Generated model response: {''.join(output_texts)}")
 
-                        # Log collected transcriptions for debugging
-                        if input_texts:
-                            # Get unique texts to prevent duplication
-                            unique_texts = list(dict.fromkeys(input_texts))
-                            stream_logger.info(
-                                f"Transcribed user speech: {' '.join(unique_texts)}")
+                    # Reset for next turn
+                    input_texts = []
+                    output_texts = []
+                    interrupted = False
 
-                        if output_texts:
-                            # Get unique texts to prevent duplication
-                            unique_texts = list(dict.fromkeys(output_texts))
-                            stream_logger.info(
-                                f"Generated model response: {' '.join(unique_texts)}")
-
-                        # Reset for next turn
-                        input_texts = []
-                        output_texts = []
-                        interrupted = False
-
-            # Start all tasks
-            tg.create_task(receive_client_messages(),
-                           name="ClientMessageReceiver")
-            tg.create_task(send_audio_to_service(), name="AudioSender")
-            tg.create_task(send_video_to_service(), name="VideoSender")
-            tg.create_task(receive_service_responses(),
-                           name="ServiceResponseReceiver")
+        # Run both directions until either side finishes (client disconnect or
+        # agent stream end), then tear the other down so nothing leaks.
+        client_task = asyncio.create_task(
+            receive_client_messages(), name="ClientMessageReceiver")
+        agent_task = asyncio.create_task(
+            receive_service_responses(), name="ServiceResponseReceiver")
+        try:
+            done, pending = await asyncio.wait(
+                {client_task, agent_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                task.result()  # Re-raise errors (e.g. ConnectionClosed)
+        finally:
+            live_request_queue.close()
 
 
 async def main():

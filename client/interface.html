@@ -5,8 +5,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Navigo AI</title>
-    <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin">
-    <meta http-equiv="Cross-Origin-Embedder-Policy" content="require-corp">
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&display=swap" rel="stylesheet">
     <style>
@@ -255,65 +253,85 @@
 
         // Initialize multimodal client
         async function initializeStream() {
+            // Register callbacks before connecting so they survive a failed
+            // first connection attempt (the mic button retries the connection).
+            let currentResponseText = '';
+            let currentUserText = '';
+
+            stream.onReady = () => {
+                console.log('Stream ready');
+            };
+
+            stream.onAudioReceived = (audioData) => {
+                audioIndicator.classList.remove('hidden');
+            };
+
+            // Transcript fragments stream in with finished=false; a final
+            // message repeats the full turn text with finished=true.
+            stream.onUserTranscript = (text, finished) => {
+                if (!text) return;
+                currentUserText = finished ? text : currentUserText + text;
+                if (currentUserText.trim()) {
+                    updateTranscript(currentUserText, 'user', !finished);
+                }
+                if (finished) {
+                    currentUserText = '';
+                }
+            };
+
+            stream.onTextReceived = (text, finished) => {
+                if (!text) return;
+                currentResponseText = finished ? text : currentResponseText + text;
+                if (currentResponseText.trim()) {
+                    updateTranscript(currentResponseText, 'assistant', !finished);
+                }
+                if (finished) {
+                    currentResponseText = '';
+                }
+            };
+
+            stream.onTurnComplete = () => {
+                console.log('Turn complete, preparing for next turn');
+                audioIndicator.classList.add('hidden');
+                currentResponseText = '';
+                currentUserText = '';
+
+                const lastMessage = transcriptContainer.lastElementChild;
+                if (lastMessage && lastMessage.dataset.partial === 'true') {
+                    delete lastMessage.dataset.partial;
+                }
+            };
+
+            stream.onError = (error) => {
+                console.error('Stream error:', error);
+                updateTranscript("Sorry, an error occurred. Please try again.", "assistant");
+                currentResponseText = '';
+                currentUserText = '';
+            };
+
+            stream.onInterrupted = () => {
+                console.log('Stream interrupted');
+                audioIndicator.classList.add('hidden');
+                stream.interrupt();
+                currentResponseText = '';
+                currentUserText = '';
+            };
+
+            stream.onConnectionClosed = () => {
+                console.log('Connection to server lost');
+                audioIndicator.classList.add('hidden');
+                if (isRecording) {
+                    isRecording = false;
+                    micButton.classList.remove('mic-active');
+                    micStatus.textContent = 'Disconnected. Click the icon to reconnect.';
+                }
+            };
+
             try {
                 await stream.openConnection();
-                let currentResponseText = '';
-                let isFirstChunk = true;
-
-                stream.onReady = () => {
-                    console.log('Stream ready');
-                };
-
-                stream.onAudioReceived = (audioData) => {
-                    audioIndicator.classList.remove('hidden');
-                };
-
-                stream.onUserTranscript = (text) => {
-                    if (text && text.trim()) {
-                        updateTranscript(text, 'user', true);
-                    }
-                };
-
-                stream.onTextReceived = (text) => {
-                    if (text && text.trim()) {
-                        if (isFirstChunk) {
-                            currentResponseText = text;
-                            updateTranscript(text, "assistant", true);
-                            isFirstChunk = false;
-                        } else {
-                            currentResponseText += text;
-                            updateTranscript(currentResponseText, "assistant", true);
-                        }
-                    }
-                };
-
-                stream.onTurnComplete = () => {
-                    console.log('Turn complete, preparing for next turn');
-                    audioIndicator.classList.add('hidden');
-                    currentResponseText = '';
-                    isFirstChunk = true;
-
-                    const lastMessage = transcriptContainer.lastElementChild;
-                    if (lastMessage && lastMessage.dataset.partial === 'true') {
-                        delete lastMessage.dataset.partial;
-                    }
-                };
-
-                stream.onError = (error) => {
-                    console.error('Stream error:', error);
-                    updateTranscript("Sorry, an error occurred. Please try again.", "assistant");
-                    currentResponseText = ''; isFirstChunk = true;
-                };
-
-                stream.onInterrupted = () => {
-                    console.log('Stream interrupted');
-                    audioIndicator.classList.add('hidden');
-                    stream.interrupt();
-                    currentResponseText = ''; isFirstChunk = true;
-                };
             } catch (error) {
                 console.error('Failed to initialize stream:', error);
-                updateTranscript("Sorry, connection failed. Please try again later.", "assistant");
+                micStatus.textContent = 'Could not reach the server. Click the icon to retry.';
             }
         }
 

@@ -10,4 +10,7 @@ client/nginx.conf
 
 # Python virtual environment
 .venv/
-.gitignore
+
+# Python build artifacts
+__pycache__/
+*.pyc

@@ -33,15 +33,18 @@ maps_api_key = os.environ.get("GOOGLE_MAPS_API_KEY")
 
 self.agent = Agent(
     name="voice_assistant_agent",
-    model=MODEL, # "gemini-2.5-flash-preview-native-audio-dialog"
+    model=MODEL, # e.g. "gemini-2.5-flash-native-audio-preview-12-2025"
     instruction=SYSTEM_INSTRUCTION, # Defines the "NaviGo AI" persona
     tools=[
         google_search,
-        MCPToolset( # Google Maps tool
-            connection_params=StdioServerParameters(
-                command='npx',
-                args=["-y", "@modelcontextprotocol/server-google-maps"],
-                env={"GOOGLE_MAPS_API_KEY": maps_api_key}
+        McpToolset( # Google Maps tool
+            connection_params=StdioConnectionParams(
+                server_params=StdioServerParameters(
+                    command='npx',
+                    args=["-y", "@modelcontextprotocol/server-google-maps"],
+                    env={"GOOGLE_MAPS_API_KEY": maps_api_key}
+                ),
+                timeout=30,
             ),
         )
     ],
@@ -81,44 +84,50 @@ run_config = RunConfig(
 
 #### Step 1.3: Handle the Real-time Data Flow
 
-We use an `asyncio.TaskGroup` to run multiple tasks concurrently, ensuring we can send and receive data simultaneously without blocking. This architecture is key to a low-latency experience.
+We run two asyncio tasks concurrently — one pumping client audio into the agent, one streaming agent responses back — ensuring we can send and receive data simultaneously without blocking. When either side finishes (the browser disconnects, or the agent stream ends), the other is cancelled so nothing leaks. This architecture is key to a low-latency experience.
 
 ```python
 # From streaming_service.py
 
-async with asyncio.TaskGroup() as tg:
-    # Task 1: Listens for audio messages from the browser client
-    tg.create_task(receive_client_messages(), name="ClientMessageReceiver")
-    
-    # Task 2: Sends audio from the client to the Gemini service
-    tg.create_task(send_audio_to_service(), name="AudioSender")
-    
-    # Task 3: Listens for responses from the Gemini service
-    tg.create_task(receive_service_responses(), name="ServiceResponseReceiver")
+client_task = asyncio.create_task(receive_client_messages(), name="ClientMessageReceiver")
+agent_task = asyncio.create_task(receive_service_responses(), name="ServiceResponseReceiver")
+try:
+    done, pending = await asyncio.wait(
+        {client_task, agent_task},
+        return_when=asyncio.FIRST_COMPLETED,
+    )
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+    for task in done:
+        task.result()  # Re-raise errors (e.g. ConnectionClosed)
+finally:
+    live_request_queue.close()
 ```
 
 #### Step 1.4: Process Streaming Responses
 
-In `receive_service_responses`, we iterate through events from the agent. A key challenge in streaming is handling partial responses to avoid duplicating text on the frontend. We check a flag in the event string to process only the final streaming chunks of text.
+In `receive_service_responses`, we iterate through events from the agent. Audio arrives as inline data in content parts, while transcripts arrive as dedicated `input_transcription` / `output_transcription` events: incremental fragments come with `finished=False`, and a final event repeats the full turn text with `finished=True`. Forwarding that flag lets the frontend append fragments as they stream and replace the bubble with the final text — no duplication.
 
 ```python
 # From streaming_service.py, inside receive_service_responses
 
 async for event in runner.run_live(...):
-    event_str = str(event) # For checking partial flags
+    # Model speech transcript (fragment or final)
+    if event.output_transcription and event.output_transcription.text:
+        await websocket.send(json.dumps({
+            "type": "text",
+            "data": event.output_transcription.text,
+            "finished": bool(event.output_transcription.finished),
+        }))
 
+    # Handle audio output from the model
     if event.content and event.content.parts:
         for part in event.content.parts:
-            # Handle audio output from the model
-            if hasattr(part, "inline_data") and part.inline_data:
+            if part.inline_data and part.inline_data.data:
                 b64_audio = base64.b64encode(part.inline_data.data).decode("utf-8")
                 await websocket.send(json.dumps({"type": "audio", "data": b64_audio}))
 
-            # Handle text output
-            if hasattr(part, "text") and part.text:
-                if "partial=True" in event_str: # Check for streaming chunks
-                    await websocket.send(json.dumps({"type": "text", "data": part.text}))
-    
     # Let the client know when the model is done with its turn
     if event.turn_complete:
         await websocket.send(json.dumps({"type": "turn_complete"}))
@@ -135,7 +144,7 @@ The client connects to the WebSocket server using the URL provided to the `Strea
 ```javascript
 // From interface.html
 
-const stream = new StreamManager('ws://localhost:8765');
+const stream = new StreamManager('ws://localhost:8080');
 ```
 
 #### Step 2.2: Capture and Send User Audio

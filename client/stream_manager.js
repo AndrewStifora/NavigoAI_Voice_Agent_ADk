@@ -160,8 +160,11 @@ class StreamManager extends SoundHandler {
         }
     }
 
-    // Stop all video
+    // Stop audio recording and all video
     stop() {
+        // Stop the microphone/audio side handled by SoundHandler
+        super.stop();
+
         this.stopVideo();
 
         if (this.videoStream) {
@@ -200,7 +203,7 @@ class StreamManager extends SoundHandler {
                 const checkConnection = () => {
                     if (this.isConnected) {
                         resolve();
-                    } else if (this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+                    } else if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
                         reject(new Error('WebSocket closed during connection attempt'));
                     } else {
                         setTimeout(checkConnection, 100);

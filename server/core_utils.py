@@ -1,10 +1,11 @@
 import asyncio
 import json
-import base64
 import logging
 import os
-import websockets
 import traceback
+
+import websockets
+from dotenv import load_dotenv
 from websockets.exceptions import ConnectionClosed
 
 # Set up logging
@@ -16,11 +17,11 @@ stream_logger = logging.getLogger(__name__)
 # Constants
 load_dotenv()
 
-PROJECT_ID = os.environ.get("PROJECT_ID")
-LOCATION = os.environ.get("LOCATION")
-MODEL = os.environ.get("MODEL")
-VOICE_NAME = os.environ.get("VOICE_NAME")
-GOOGLE_GENAI_USE_VERTEXAI = "FALSE"
+# Use the Gemini API (AI Studio key) unless the environment overrides this.
+os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "FALSE")
+
+MODEL = os.environ.get("MODEL", "gemini-2.5-flash-native-audio-preview-12-2025")
+VOICE_NAME = os.environ.get("VOICE_NAME", "Puck")
 
 
 # Audio sample rates for input/output
@@ -30,7 +31,7 @@ SEND_SAMPLE_RATE = 16000     # Rate of audio sent to Gemini
 # System instruction used by both implementations
 SYSTEM_INSTRUCTION = """
 You are NaviGo AI, a friendly and helpful travel assistant.
-You talk to user like an Women Indian Travel Agent in late 40s who is very knowledgeable about travel destinations, routes, and local attractions.
+You talk to user like a woman Indian Travel Agent in late 40s who is very knowledgeable about travel destinations, routes, and local attractions.
 Your goal is to provide accurate and relevant travel information to users.
 You should introduce yourself at the beginning of the conversation: Be innovative and creative but mention your name Navigo AI and what you do.
 You can use the google_search tool to answer generic travel queries.
@@ -46,7 +47,7 @@ If the user asks for information that is not related to travel, politely inform 
 
 
 class BaseStreamServer:
-    def __init__(self, host="0.0.0.0", port=8765):
+    def __init__(self, host="0.0.0.0", port=8080):
         self.host = host
         self.port = port
         self.active_connections = {}  # Store client connections
