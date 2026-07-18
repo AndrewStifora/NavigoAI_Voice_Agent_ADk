@@ -103,7 +103,6 @@ class StreamingService(BaseStreamServer):
             response_modalities=["AUDIO"],
             output_audio_transcription=types.AudioTranscriptionConfig(),
             input_audio_transcription=types.AudioTranscriptionConfig(),
-            session_resumption=types.SessionResumptionConfig(),
         )
 
         # Task to process incoming WebSocket messages
@@ -141,7 +140,6 @@ class StreamingService(BaseStreamServer):
             # Track user and model outputs between turn completion events
             input_texts = []
             output_texts = []
-            current_session_id = None
 
             # Flag to track if we've seen an interruption in the current turn
             interrupted = False
@@ -163,17 +161,6 @@ class StreamingService(BaseStreamServer):
                         "data": event.error_message or str(event.error_code),
                     }))
                     continue
-
-                # If there's a session resumption update, store the session ID
-                update = event.live_session_resumption_update
-                if update and update.resumable and update.new_handle:
-                    current_session_id = update.new_handle
-                    stream_logger.info(
-                        f"Established new session with handle: {current_session_id}")
-                    await websocket.send(json.dumps({
-                        "type": "session_id",
-                        "data": current_session_id
-                    }))
 
                 # User speech transcription. Incremental fragments arrive with
                 # finished=False; a final event repeats the full turn text with
@@ -229,8 +216,7 @@ class StreamingService(BaseStreamServer):
                         stream_logger.info(
                             "The model has completed its turn.")
                         await websocket.send(json.dumps({
-                            "type": "turn_complete",
-                            "session_id": current_session_id
+                            "type": "turn_complete"
                         }))
 
                     # Log collected transcriptions for debugging

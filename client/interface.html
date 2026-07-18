@@ -218,6 +218,30 @@
             transcriptOuterContainer.scrollTop = transcriptOuterContainer.scrollHeight;
         }
 
+        // Guard against the live model occasionally re-emitting an entire turn
+        // as an identical duplicate bubble (observed with native-audio models
+        // during tool use). If a just-finalized bubble matches the previous
+        // finalized bubble of the same sender within a short window, drop it.
+        const recentFinal = { user: { text: '', at: 0 }, assistant: { text: '', at: 0 } };
+        const DUP_WINDOW_MS = 12000;
+
+        function dropIfDuplicateFinal(sender, text) {
+            const norm = (text || '').trim();
+            if (!norm) return;
+            const prev = recentFinal[sender];
+            const now = Date.now();
+            if (prev.text === norm && (now - prev.at) < DUP_WINDOW_MS) {
+                // The duplicate is the last element for this sender; remove it
+                // and keep the original timestamp so further repeats are caught.
+                const last = transcriptContainer.lastElementChild;
+                if (last && last.dataset.sender === sender) {
+                    last.remove();
+                }
+                return;
+            }
+            recentFinal[sender] = { text: norm, at: now };
+        }
+
 
         // Microphone button handler
         micButton.addEventListener('click', async () => {
@@ -275,6 +299,7 @@
                     updateTranscript(currentUserText, 'user', !finished);
                 }
                 if (finished) {
+                    dropIfDuplicateFinal('user', currentUserText);
                     currentUserText = '';
                 }
             };
@@ -286,6 +311,7 @@
                     updateTranscript(currentResponseText, 'assistant', !finished);
                 }
                 if (finished) {
+                    dropIfDuplicateFinal('assistant', currentResponseText);
                     currentResponseText = '';
                 }
             };
