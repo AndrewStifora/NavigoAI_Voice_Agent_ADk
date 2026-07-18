@@ -189,6 +189,12 @@ All require `google-adk >= 2.4.0` (this project uses 2.5.0).
 
 `gemini-3.1-flash-live-preview` supports **synchronous function calls only** — the model waits for each tool response before continuing. The last Live model to support **async** function calling (`behavior=NON_BLOCKING`, which lets the conversation continue while a tool runs) is **`gemini-2.5-flash-native-audio-preview-12-2025`**, which is still available. If your agent needs non-blocking tool execution, set `MODEL=gemini-2.5-flash-native-audio-preview-12-2025`. (The older half-cascade models that also supported async were both shut down on 2025-12-09.) Async function calling is a Gemini API feature and is not available on Vertex AI.
 
+#### Recommended model: use `gemini-3.1-flash-live-preview`
+
+The `gemini-2.5-flash-native-audio-preview-12-2025` model can **duplicate each spoken turn** — the user's prompt and the assistant's reply both render twice in the transcript — during voice conversations, most visibly on tool-using turns. `gemini-3.1-flash-live-preview` resolves this and is the project default; end-to-end testing showed clean single turns on 3.1 for the same inputs that duplicated on 2.5. The client also de-duplicates identical consecutive bubbles as a safety net. Trade-off: 3.1 is synchronous-only for function calls (see above), so pick 2.5 only if you specifically need async tool execution.
+
+> Note: 3.1's end-of-turn detection expects a little trailing silence after speech. The browser client streams the microphone continuously, so this is automatic in normal use — it only matters if you drive the socket programmatically and cut the audio off abruptly.
+
 ### Voices
 
 Any of the 30 native-audio prebuilt voices work with the models above; `Puck` is the default. Tone descriptor in parentheses:
