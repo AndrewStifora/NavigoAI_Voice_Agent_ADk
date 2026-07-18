@@ -87,6 +87,80 @@ pip install -r requirements.txt
     - Click the microphone icon to begin capturing audio.
     - The assistant will respond with both audio and a live transcript.
 
+## Testing the Setup (Windows 11, PowerShell)
+
+All commands below are run in PowerShell from the `server/` directory:
+
+```powershell
+cd server
+```
+
+1. **Create the venv and install dependencies** (first time only):
+
+    ```powershell
+    python -m venv .venv
+    .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+    ```
+
+    There is no need to activate the venv — the steps below call its interpreter directly, which also sidesteps PowerShell script execution policy issues with `Activate.ps1`.
+
+2. **Check your API keys are visible**:
+
+    ```powershell
+    if ($env:GOOGLE_API_KEY) { "Gemini key: OK" } else { "Gemini key: MISSING" }
+    if ($env:GOOGLE_MAPS_API_KEY) { "Maps key: OK (Maps tools enabled)" } else { "Maps key: not set (Maps tools disabled)" }
+    ```
+
+    Keys can come from Windows environment variables or from `server/.env`. If you just added an environment variable, open a fresh PowerShell window first.
+
+3. **Smoke-test the server code** (imports, agent creation, configuration):
+
+    ```powershell
+    .\.venv\Scripts\python.exe -c "import streaming_service; svc = streaming_service.StreamingService(); print('OK - tools loaded:', len(svc.agent.tools))"
+    ```
+
+    Expected: `OK - tools loaded: 2` (or `1` if no Maps key is set).
+
+4. **Start the server**:
+
+    ```powershell
+    .\.venv\Scripts\python.exe streaming_service.py
+    ```
+
+    Expected log lines: `Starting stream server on 0.0.0.0:8080` and `server listening`.
+
+5. **Verify it is listening** (in a second PowerShell window):
+
+    ```powershell
+    Test-NetConnection localhost -Port 8080 | Select-Object TcpTestSucceeded
+    ```
+
+    Expected: `TcpTestSucceeded : True`.
+
+6. **(Optional) Full WebSocket handshake test** — from the `server/` directory in the second window:
+
+    ```powershell
+    @'
+    import asyncio, json, websockets
+
+    async def main():
+        async with websockets.connect("ws://localhost:8080") as ws:
+            print("server says:", json.loads(await ws.recv()))
+
+    asyncio.run(main())
+    '@ | .\.venv\Scripts\python.exe -
+    ```
+
+    Expected: `server says: {'type': 'ready'}`.
+
+7. **Open the client and talk to it**:
+
+    ```powershell
+    Start-Process ..\client\interface.html
+    ```
+
+    The status under the mic button should read "Click the icon to start recording" — click it, allow microphone access, and speak. If the server is not running, the status shows "Could not reach the server. Click the icon to retry." instead.
+
 ## Configuration
 
 - **Server Port**: The WebSocket server port can be configured in [`server/streaming_service.py`](server/streaming_service.py). The default is `8080`.
