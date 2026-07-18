@@ -164,4 +164,56 @@ cd server
 ## Configuration
 
 - **Server Port**: The WebSocket server port can be configured in [`server/streaming_service.py`](server/streaming_service.py). The default is `8080`.
-- **Model and Voice**: Set `MODEL` and `VOICE_NAME` in `server/.env` to override the defaults (see [`server/core_utils.py`](server/core_utils.py)). The default model is `gemini-2.5-flash-native-audio-preview-12-2025`; `gemini-3.1-flash-live-preview` also works with `google-adk >= 2.4.0`.
+- **Model and Voice**: Set `MODEL` and `VOICE_NAME` in `server/.env` (see [`server/core_utils.py`](server/core_utils.py) for the defaults). Valid values are listed under [Models and Voices](#models-and-voices) below.
+
+## Models and Voices
+
+> **Valid as of 2026-07-17** (verified by querying the Gemini API directly with a live key). Model availability changes over time as Google ships and retires previews — use [How to check for current values](#how-to-check-for-current-values) to confirm before relying on this list.
+
+### Live models (valid for `run_live` bidirectional audio)
+
+| Model ID | Type | Notes |
+| --- | --- | --- |
+| `gemini-3.1-flash-live-preview` | native audio | Newest; project default. Function calling is **synchronous-only**. |
+| `gemini-2.5-flash-native-audio-latest` | native audio | Rolling alias → newest 2.5 native-audio build. |
+| `gemini-2.5-flash-native-audio-preview-12-2025` | native audio | Stable pinned build. **Last model to support async function calling.** |
+| `gemini-2.5-flash-native-audio-preview-09-2025` | native audio | Older, superseded by the 12-2025 build. |
+
+All require `google-adk >= 2.4.0` (this project uses 2.5.0).
+
+**Avoid `gemini-3.5-live-translate-preview` for this agent**: it is translation-only, with no function/tool calling or search grounding, so it would break `google_search` and the Maps tools.
+
+**Retired / shut down 2025-12-09 (will not work)**: `gemini-live-2.5-flash-preview`, `gemini-2.0-flash-live-001`.
+
+#### A note on async (non-blocking) function calling
+
+`gemini-3.1-flash-live-preview` supports **synchronous function calls only** — the model waits for each tool response before continuing. The last Live model to support **async** function calling (`behavior=NON_BLOCKING`, which lets the conversation continue while a tool runs) is **`gemini-2.5-flash-native-audio-preview-12-2025`**, which is still available. If your agent needs non-blocking tool execution, set `MODEL=gemini-2.5-flash-native-audio-preview-12-2025`. (The older half-cascade models that also supported async were both shut down on 2025-12-09.) Async function calling is a Gemini API feature and is not available on Vertex AI.
+
+### Voices
+
+Any of the 30 native-audio prebuilt voices work with the models above; `Puck` is the default. Tone descriptor in parentheses:
+
+`Zephyr` (bright), `Puck` (upbeat), `Charon` (informative), `Kore` (firm), `Fenrir` (excitable), `Leda` (youthful), `Orus` (firm), `Aoede` (breezy), `Callirrhoe` (easy-going), `Autonoe` (bright), `Enceladus` (breathy), `Iapetus` (clear), `Umbriel` (easy-going), `Algieba` (smooth), `Despina` (smooth), `Erinome` (clear), `Algenib` (gravelly), `Rasalgethi` (informative), `Laomedeia` (upbeat), `Achernar` (soft), `Alnilam` (firm), `Schedar` (even), `Gacrux` (mature), `Pulcherrima` (forward), `Achird` (friendly), `Zubenelgenubi` (casual), `Vindemiatrix` (gentle), `Sadachbia` (lively), `Sadaltager` (knowledgeable), `Sulafat` (warm)
+
+Voices matching NaviGo's warm travel-agent persona: `Sulafat`, `Achird`, `Vindemiatrix`, `Callirrhoe`.
+
+### How to check for current values
+
+To see the live models **your own API key** can use right now, run this from the `server/` directory (PowerShell):
+
+```powershell
+@'
+from google import genai
+client = genai.Client()  # uses GOOGLE_API_KEY / GEMINI_API_KEY from the environment
+for m in client.models.list():
+    if "bidiGenerateContent" in (getattr(m, "supported_actions", None) or []):
+        print(m.name.replace("models/", ""))
+'@ | .\.venv\Scripts\python.exe -
+```
+
+Every model it prints supports the `bidiGenerateContent` action that `run_live` requires. Cross-reference the official Google docs for status, capabilities, and the current voice list:
+
+- Live API models & capabilities: <https://ai.google.dev/gemini-api/docs/live-api/capabilities>
+- All models: <https://ai.google.dev/gemini-api/docs/models>
+- Voices (Text-to-Speech): <https://ai.google.dev/gemini-api/docs/speech-generation>
+- Deprecations & shutdowns: <https://ai.google.dev/gemini-api/docs/deprecations>
