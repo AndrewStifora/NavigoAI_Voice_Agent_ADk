@@ -1,7 +1,6 @@
 import asyncio
 import base64
 import json
-import os
 
 from core_utils import (
     BaseStreamServer,
@@ -17,10 +16,7 @@ from google.adk.agents import Agent, LiveRequestQueue
 from google.adk.runners import Runner
 from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.sessions.in_memory_session_service import InMemorySessionService
-from google.adk.tools import google_search
-from google.adk.tools.mcp_tool import McpToolset, StdioConnectionParams
 from google.genai import types
-from mcp import StdioServerParameters
 
 
 class StreamingService(BaseStreamServer):
@@ -29,38 +25,16 @@ class StreamingService(BaseStreamServer):
     def __init__(self, host="0.0.0.0", port=8080):
         super().__init__(host, port)
 
-        tools = [google_search]
-
-        google_maps_api_key = os.environ.get("GOOGLE_MAPS_API_KEY")
-        if google_maps_api_key:
-            tools.append(
-                McpToolset(
-                    connection_params=StdioConnectionParams(
-                        server_params=StdioServerParameters(
-                            command='npx',
-                            args=[
-                                "-y",
-                                "@modelcontextprotocol/server-google-maps",
-                            ],
-                            env={
-                                "GOOGLE_MAPS_API_KEY": google_maps_api_key
-                            },
-                        ),
-                        # npx may need to download the server on first run
-                        timeout=30,
-                    ),
-                )
-            )
-        else:
-            stream_logger.warning(
-                "GOOGLE_MAPS_API_KEY is not set; starting without the Google Maps tools.")
-
-        # Initialize ADK components
+        # The Communication Transformation Coach persona is scoped to
+        # communication practice and does not use external tools. The original
+        # tool-enabled design (Google Search + Google Maps over MCP), from the
+        # NaviGo AI travel-assistant era, is preserved in the README appendix
+        # "Original tool-enabled agent design" if it needs to be restored.
         self.agent = Agent(
             name="voice_assistant_agent",
             model=MODEL,
             instruction=SYSTEM_INSTRUCTION,
-            tools=tools,
+            tools=[],
         )
 
         # Create session service

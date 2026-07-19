@@ -4,9 +4,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Navigo AI</title>
+    <title>Communication Transformation AI</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
         body {
             font-family: 'Google Sans', sans-serif;
@@ -21,6 +24,34 @@
             --google-grey: #5f6368;
             --google-light-grey: #e8eaed;
             --google-dark-grey: #202124;
+
+            /* Arofits / Communication Transformation brand core */
+            --brand-navy: #102C56;
+            --brand-orange: #E86500;
+            --brand-ink-muted: #456287;
+        }
+
+        .brand-title {
+            font-family: 'Plus Jakarta Sans', 'Google Sans', sans-serif;
+            font-weight: 800;
+            letter-spacing: -0.01em;
+            line-height: 1.05;
+        }
+
+        .brand-title .ct-word-1 {
+            color: var(--brand-navy);
+        }
+
+        .brand-title .ct-word-2 {
+            color: var(--brand-orange);
+        }
+
+        .brand-eyebrow {
+            font-family: 'Plus Jakarta Sans', 'Google Sans', sans-serif;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.18em;
+            color: var(--brand-ink-muted);
         }
 
         .mic-button-base {
@@ -119,13 +150,10 @@
 <body class="text-gray-800">
     <header class="bg-white shadow-md">
         <div class="container mx-auto px-4 sm:px-6 lg:px-8 py-4 text-center">
-            <h1 class="text-4xl font-bold text-gray-800">
-                <span class="text-blue-600">N</span><span class="text-red-500">a</span><span
-                    class="text-yellow-500">v</span><span class="text-blue-600">i</span><span
-                    class="text-green-500">g</span><span class="text-red-500">o</span>
-                <span>AI</span>
+            <h1 class="brand-title text-3xl sm:text-4xl lg:text-5xl">
+                <span class="ct-word-1">Communication</span> <span class="ct-word-2">Transformation</span>
             </h1>
-            <p class="text-lg text-gray-600">Personal Travel Agent</p>
+            <p class="brand-eyebrow text-xs sm:text-sm mt-3">Personal Communication Coach</p>
         </div>
     </header>
 
