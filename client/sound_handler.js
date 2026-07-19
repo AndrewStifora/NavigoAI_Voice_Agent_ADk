@@ -271,6 +271,19 @@ class SoundHandler {
         }
     }
 
+    // Send a small control/JSON message to the server (e.g. a greeting request).
+    sendMessage(message) {
+        if (this.isConnected && this.ws && this.ws.readyState === WebSocket.OPEN) {
+            try {
+                this.ws.send(JSON.stringify(message));
+                return true;
+            } catch (e) {
+                console.error('Error sending message:', e);
+            }
+        }
+        return false;
+    }
+
     // Decode and schedule received audio for gapless playback
     async playSound(base64Audio) {
         try {

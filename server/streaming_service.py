@@ -19,6 +19,16 @@ from google.adk.sessions.in_memory_session_service import InMemorySessionService
 from google.genai import types
 
 
+# Injected as the first turn when the client requests the opening greeting
+# (sent on the user's first mic click, so browser autoplay allows it to speak).
+GREETING_TRIGGER = (
+    "[Session start. Greet the student now, before they say anything: warmly "
+    "introduce yourself as their Communication Transformation Coach in one or two "
+    "short sentences, and invite them to name the one thing they'd like to work "
+    "on today. Keep it brief and speakable.]"
+)
+
+
 class StreamingService(BaseStreamServer):
     """Real-time streaming service for audio and video data."""
 
@@ -106,6 +116,15 @@ class StreamingService(BaseStreamServer):
                     elif msg_type == "text":
                         stream_logger.info(
                             f"Received text from client: {data.get('data')}")
+                    elif msg_type == "greet":
+                        stream_logger.info(
+                            "Client requested the opening greeting.")
+                        live_request_queue.send_content(
+                            types.Content(
+                                role="user",
+                                parts=[types.Part(text=GREETING_TRIGGER)],
+                            )
+                        )
                 except json.JSONDecodeError:
                     stream_logger.error(
                         "Could not decode incoming JSON message.")

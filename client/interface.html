@@ -80,6 +80,36 @@
             color: white;
         }
 
+        .reset-button-base {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-family: 'Plus Jakarta Sans', 'Google Sans', sans-serif;
+            font-size: 0.8125rem;
+            font-weight: 600;
+            color: var(--brand-navy);
+            background-color: transparent;
+            border: 1px solid #C9D5E3;
+            border-radius: 9999px;
+            padding: 6px 14px;
+            cursor: pointer;
+            transition: background-color 0.15s ease-in-out, border-color 0.15s ease-in-out;
+        }
+
+        .reset-button-base:hover {
+            background-color: #E3EAF2;
+            border-color: var(--brand-ink-muted);
+        }
+
+        .reset-button-base:active {
+            background-color: #C9D5E3;
+        }
+
+        .reset-button-base:disabled {
+            opacity: 0.5;
+            cursor: default;
+        }
+
         .audio-wave {
             display: flex;
             align-items: center;
@@ -182,6 +212,15 @@
                     </svg>
                 </button>
                 <p id="mic-status" class="text-sm font-medium text-gray-600 mt-3">Click the icon to start recording</p>
+                <button id="reset-button" class="reset-button-base mt-4" type="button"
+                    title="Clear the conversation and start a new coaching session">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24"
+                        stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round"
+                            d="M4 4v5h5M20 20v-5h-5M20 9a8 8 0 00-14.9-2M4 15a8 8 0 0014.9 2" />
+                    </svg>
+                    New session
+                </button>
             </div>
         </div>
     </div>
@@ -194,13 +233,35 @@
         const stream = new StreamManager('ws://localhost:8080');
         stream.maxReconnectAttempts = 0;
         let isRecording = false;
+        // Whether the coach has been asked to speak its opening greeting for the
+        // current session (re-armed on reset).
+        let hasGreeted = false;
+        // Transcript buffers — module scope so a reset can clear them mid-turn.
+        let currentResponseText = '';
+        let currentUserText = '';
         // DOM elements
         const micButton = document.getElementById('mic-button');
         const micStatus = document.getElementById('mic-status');
+        const resetButton = document.getElementById('reset-button');
         const transcriptContainer = document.getElementById('transcript');
         const transcriptOuterContainer = document.getElementById('transcript-container');
         const audioIndicator = document.getElementById('audio-indicator');
         const micIcon = micButton.querySelector('.mic-icon');
+
+        // The coach's opening greeting — shown on load and after a reset.
+        const GREETING_TEXT = "Hi — I'm your Communication Transformation Coach. 👋 When you're ready, tap the microphone below and tell me the one thing you'd like to work on today: a recent conversation that didn't go the way you wanted, or one that's coming up.";
+
+        // Render the greeting as the initial transcript state.
+        function renderGreeting() {
+            transcriptContainer.innerHTML = '';
+            const el = document.createElement('div');
+            el.className = 'p-3 rounded-lg shadow-sm bg-gray-100 text-gray-800 text-left';
+            el.dataset.sender = 'assistant';
+            el.dataset.greeting = 'true';
+            el.textContent = GREETING_TEXT;
+            transcriptContainer.appendChild(el);
+            transcriptOuterContainer.scrollTop = 0;
+        }
 
 
         // Function to add message to transcript
@@ -208,6 +269,12 @@
             const initialPlaceholder = transcriptContainer.querySelector('.text-gray-500.text-center.py-10');
             if (initialPlaceholder) {
                 initialPlaceholder.remove();
+            }
+            // Once real conversation starts (the spoken greeting or the user's
+            // own speech), drop the static greeting so it isn't shown twice.
+            const staticGreeting = transcriptContainer.querySelector('[data-greeting="true"]');
+            if (staticGreeting) {
+                staticGreeting.remove();
             }
 
             let messageElement;
@@ -288,6 +355,14 @@
                     isRecording = true;
                     micButton.classList.add('mic-active');
                     micStatus.textContent = 'Recording...';
+
+                    // On the first mic click of a session, ask the coach to speak
+                    // its opening greeting. Sending it after this click gesture is
+                    // what lets browser autoplay play the greeting audio.
+                    if (!hasGreeted) {
+                        hasGreeted = true;
+                        stream.sendMessage({ type: 'greet' });
+                    }
                 }
             } catch (error) {
                 console.error('Error starting recording:', error);
@@ -303,13 +378,43 @@
             micStatus.textContent = 'Click the icon to start recording';
         }
 
+        // Reset button — clear the conversation and start a fresh session
+        resetButton.addEventListener('click', () => {
+            resetSession();
+        });
+
+        // Clear the transcript + audio and drop the current server session.
+        // Reconnection happens on the next mic click, which also yields a
+        // brand-new, empty session on the server.
+        async function resetSession() {
+            resetButton.disabled = true;
+            try {
+                if (isRecording) {
+                    stopStream();
+                }
+                stream.interrupt();        // stop any in-flight audio playback
+                stream.closeConnection();  // drop the socket -> ends the session
+
+                isRecording = false;
+                hasGreeted = false;
+                micButton.classList.remove('mic-active');
+                audioIndicator.classList.add('hidden');
+                currentResponseText = '';
+                currentUserText = '';
+                recentFinal.user = { text: '', at: 0 };
+                recentFinal.assistant = { text: '', at: 0 };
+
+                renderGreeting();
+                micStatus.textContent = 'Click the icon to start recording';
+            } finally {
+                resetButton.disabled = false;
+            }
+        }
+
         // Initialize multimodal client
         async function initializeStream() {
             // Register callbacks before connecting so they survive a failed
             // first connection attempt (the mic button retries the connection).
-            let currentResponseText = '';
-            let currentUserText = '';
-
             stream.onReady = () => {
                 console.log('Stream ready');
             };
@@ -391,6 +496,7 @@
 
         // Initialize on page load
         window.addEventListener('load', () => {
+            renderGreeting();
             initializeStream();
         });
 
